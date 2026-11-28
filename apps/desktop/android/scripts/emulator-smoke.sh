@@ -49,6 +49,19 @@ diagnose() {
     echo "--- linhas do processo $seen_pid ---"
     grep " ${seen_pid} " "$OUT/logcat.txt" | grep -viE "AiAiEcho|nativeloader|GestureNavBar|NGA disabled" | tail -250 || true
   fi
+  # Evidências em texto no próprio log do passo (o artefato nem sempre é baixável).
+  echo "--- arquivos de evidência ---"
+  ls -la "$OUT" || true
+  if [ -f "$OUT/ui.xml" ]; then
+    echo "--- textos visíveis na tela (ui.xml) ---"
+    grep -o 'text="[^"]*"' "$OUT/ui.xml" | grep -v 'text=""' | head -150 || true
+  else
+    echo "ui.xml ausente: o uiautomator não produziu a árvore de tela"
+  fi
+  echo "--- console da WebView e erros de JavaScript ---"
+  grep -iE "chromium|CONSOLE|Uncaught|SyntaxError|ReferenceError|TypeError|WebView|cr_Browser|ure-web" "$OUT/logcat.txt" | tail -150 || true
+  echo "--- janela em foco ---"
+  adb shell dumpsys window 2>/dev/null | grep -m3 "mCurrentFocus" || true
   echo "--- crash buffer ---"
   adb logcat -b crash -d 2>/dev/null | tail -60 || true
 }
