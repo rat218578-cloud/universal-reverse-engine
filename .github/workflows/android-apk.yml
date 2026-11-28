@@ -36,10 +36,6 @@ jobs:
     name: Testes (backend, ponto de entrada Android e interface)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
-      URE_TOOLS_HOME: ${{ runner.temp }}/ure-tools
-      URE_SKIP_DOTNET: "1"
-      URE_TOOLS_ENV: ${{ runner.temp }}/ure-tools/tools.env
     steps:
       - uses: actions/checkout@v4
 
@@ -53,10 +49,15 @@ jobs:
 
       # Mesmo passo do ci.yml: os testes de envio e de análise precisam do Apktool e do LIEF reais.
       - name: Instalar ferramentas de engenharia reversa (Java, Apktool, LIEF, radare2, apksigner)
+        env:
+          URE_TOOLS_HOME: ${{ runner.temp }}/ure-tools
+          URE_SKIP_DOTNET: "1"
         run: sudo env URE_TOOLS_HOME="$URE_TOOLS_HOME" URE_SKIP_DOTNET="$URE_SKIP_DOTNET" bash scripts/install-tools.sh
 
       - name: Testes do backend (inclui ure_android e o cliente remoto)
         working-directory: apps/backend
+        env:
+          URE_TOOLS_ENV: ${{ runner.temp }}/ure-tools/tools.env
         run: python -m unittest discover -s tests -t . -v
 
       - name: Testes da interface
