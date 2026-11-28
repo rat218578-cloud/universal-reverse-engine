@@ -17,9 +17,11 @@ from tests.test_api import ApiCase
 from ure import remote_session
 from ure.app import make_server
 from ure.config import Settings
-from ure.tools import load_tools_env
+from ure.tools import SPECS_BY_KEY, load_tools_env, resolve
 
 load_tools_env()
+# O envio é testado em qualquer sistema; as asserções sobre o motor só valem onde o Apktool está instalado.
+HAS_APKTOOL = resolve(SPECS_BY_KEY["apktool"]) is not None
 remote_session.install_routes()
 
 TOKEN = "token-sessao-de-teste-0123456789abcdef0"
@@ -103,14 +105,16 @@ class RemoteSessionTests(ApiCase):
         root = self.server.ure_app.root_of(pid, art["id"])
         self.assertTrue(zipfile.is_zipfile(root / "remote" / "export.zip"))
         report = json.loads((root / "remote" / "analysis.json").read_text(encoding="utf-8"))
-        self.assertEqual(report["engines"]["apktool"]["status"], "ok")
+        if HAS_APKTOOL:
+            self.assertEqual(report["engines"]["apktool"]["status"], "ok")
         self.assertNotIn(TOKEN, json.dumps(final))
         self.assertEqual(_files_containing(self.server.ure_app.settings.data_dir, TOKEN.encode()), [],
                          "o token não pode ser gravado em nenhum arquivo do aparelho")
         # Resultados disponíveis pela API local (relatório e exportação do servidor)
         status, rep = self.js("GET", f"/api/v1/projects/{pid}/artifacts/{art['id']}/remote-report")
         self.assertEqual(status, 200)
-        self.assertEqual(rep["engines"]["apktool"]["status"], "ok")
+        if HAS_APKTOOL:
+            self.assertEqual(rep["engines"]["apktool"]["status"], "ok")
         status, raw, headers = self.call("GET", f"/api/v1/projects/{pid}/artifacts/{art['id']}/remote-export")
         self.assertEqual(status, 200)
         self.assertTrue(raw.startswith(b"PK"), "exportação deve ser um ZIP")

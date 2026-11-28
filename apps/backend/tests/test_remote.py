@@ -16,9 +16,11 @@ from tests.helpers import run_server_in_thread
 from ure import remote
 from ure.app import make_server
 from ure.config import Settings
-from ure.tools import load_tools_env
+from ure.tools import SPECS_BY_KEY, load_tools_env, resolve
 
 load_tools_env()  # o servidor de produção faz o mesmo na inicialização
+# O envio é testado em qualquer sistema; a asserção sobre o motor só vale onde o Apktool está instalado.
+HAS_APKTOOL = resolve(SPECS_BY_KEY["apktool"]) is not None
 
 TOKEN = "token-remoto-de-teste-0123456789abcdef"
 FIXTURE_APK = Path(__file__).parent / "fixtures" / "real" / "fixture.apk"
@@ -91,7 +93,8 @@ class RemoteFlowTests(unittest.TestCase):
             self.assertEqual(json.loads(Path(summary["report_path"]).read_text(encoding="utf-8")),
                              summary["report"])
             engines = summary["report"]["engines"]
-            self.assertEqual(engines["apktool"]["status"], "ok", engines["apktool"])
+            if HAS_APKTOOL:
+                self.assertEqual(engines["apktool"]["status"], "ok", engines["apktool"])
             export = Path(summary["export_path"])
             self.assertTrue(zipfile.is_zipfile(export), "a exportação deve ser um ZIP válido")
         finally:
