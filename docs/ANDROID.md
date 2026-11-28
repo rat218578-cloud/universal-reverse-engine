@@ -7,15 +7,16 @@ e o que ainda não foi. Cada afirmação de resultado aponta para uma execução
 
 | Item | Situação |
 |---|---|
-| APK de depuração gerado pela CI (arm64-v8a + x86_64) | **Sim.** Execução [45280246456](https://github.com/rat218578-cloud/universal-reverse-engine/actions/runs/45280246456), commit `7d7df13`, passo "Verificar APK" OK |
-| SHA-256 do APK | `32c5886aa300fbb3f7100686d731678d38d91946bf60a1eaaa095f2e70df5b9d` (279 187 319 bytes, debug, assinado com a chave de depuração) |
-| Instalação e abertura no emulador x86_64 (API 34) | **Sim.** Mesma execução, passo "Teste de instalação no emulador": `interface online` |
-| Testes do backend, incluindo o entrypoint Android | **158 testes, OK** (Linux, mesma execução) |
+| APK de depuração gerado pela CI (arm64-v8a + x86_64, universal) | **Sim.** Execução [46163870155](https://github.com/rat218578-cloud/universal-reverse-engine/actions/runs/46163870155), commit `8c1c91c`: jobs de testes, build e emulador concluídos com sucesso. Artefato `URE-Android-Debug` (ID 15271026725). A execução [46162041001](https://github.com/rat218578-cloud/universal-reverse-engine/actions/runs/46162041001) também gerou o APK, mas o emulador falhou nela (ver Pendências). Execução anterior de referência: [45280246456](https://github.com/rat218578-cloud/universal-reverse-engine/actions/runs/45280246456), commit `7d7df13` |
+| SHA-256 do APK (execução 46163870155) | `abf00d103b9b3a1bbdb1a495b3e0de220a554b6a361f50045faab9295c4a7a08` (278 992 936 bytes, `URE-Android-Debug.apk`, assinado com a chave de depuração). Calculado pelo runner e conferido com `sha256sum -c`. A execução 46162041001 gerou `1f7bee66aec896a0b642b95ad2dac7ca32f6ac8c8f6ad3e2b5371296f3dbe6b7` (278 992 932 bytes): o APK não é reprodutível bit a bit |
+| Instalação e abertura no emulador x86_64 (API 34) | **Sim, na execução 46163870155:** `teste de instalação no emulador: interface online`. Na execução 46162041001 o mesmo passo falhou ("a interface não ficou online em 300 s"), causa não identificada |
+| Testes do backend, incluindo o entrypoint Android | **223 testes, OK**, nenhum pulado (execução 46163870155, job "Testes") |
+| Testes da interface (`npm test`) | **5 de 5** (mesma execução) |
 | Testes do desktop Windows (inclui o novo `test_android_entry`) | Passou no `windows-app` do commit `bb73157` |
 | Aparelho físico ARM64 | **Não testado.** O APK arm64 foi compilado, não executado |
 | Upload e análise de um APK dentro do app Android | **Não verificado** (ver "Pendências") |
 | Ferramentas externas (apktool, JADX, Ghidra, ILSpy, apkanalyzer) | Não executam no Android (ver matriz) |
-| Integração remota opcional | **Não implementada** (ver "Integração remota") |
+| Integração remota (envio ao servidor, HTTPS, token no Android Keystore) | **Implementada e testada no host.** Não testada em aparelho (ver "Integração remota") |
 
 ## Arquitetura
 
@@ -92,17 +93,23 @@ Dependências Python: nenhuma além da stdlib (o backend já era assim).
 
 Quando uma ferramenta não existe, o relatório mostra `missing` com o motivo. Nenhum resultado é simulado.
 
-## Integração remota (opcional, não implementada)
+## Integração remota (implementada; não testada em aparelho)
 
-Para EXE/DLL e para os motores Java/.NET, a opção prevista é um URE rodando em um computador ou
-servidor, acessado pelo app com TLS e token. **Não há código para isso neste branch.** Antes de
-implementar, é preciso definir: autenticação, transporte cifrado, confirmação explícita do usuário
-antes de enviar qualquer APK, e retenção dos arquivos no servidor.
+O aplicativo pode enviar o APK selecionado a um servidor URE com token e HTTPS. Estado:
+
+- O token fica cifrado com AES-GCM; a chave está no Android Keystore. Ao iniciar, o app reconfigura o
+  servidor sem pedir o token de novo. Se a chave foi invalidada, o app pede o token.
+- HTTP só é aceito para `127.0.0.1`. Certificados são validados; um contexto TLS sem verificação é recusado.
+- O envio é explícito: o usuário escolhe o artefato e clica em "Enviar ao servidor remoto". O servidor
+  processa com as ferramentas dele, e o relatório e o ZIP voltam para o artefato local.
+- Testado no host com dois servidores reais e TLS com certificado autoassinado. **Não testado no
+  aparelho**: Keystore, WebView (seletor de arquivo e ponte `UreNative`) e a confiança TLS do Chaquopy.
 
 ## Como instalar e validar em um aparelho real
 
-1. Baixe o APK do workflow `android-apk` (artifact `universal-reverse-engine-android-debug`) e confira o
-   SHA-256 com o valor acima.
+1. Baixe o artefato `URE-Android-Debug` da execução do workflow `android-apk` (contém
+   `URE-Android-Debug.apk` e `SHA256SUMS.txt`) e confira o SHA-256 com o valor acima. Use
+   `gh run download <id> -n URE-Android-Debug` ou a interface do GitHub (é preciso login).
 2. Em um aparelho ARM64 com Android 7.0 ou superior (minSdk 24), permita a instalação de fontes
    desconhecidas e instale o APK. Ou, com depuração USB: `adb install -r universal-reverse-engine-debug.apk`.
 3. Abra "Universal Reverse Engine". A tela inicial mostra "Iniciando o analisador…". Ao ficar pronta,
@@ -123,6 +130,9 @@ antes de enviar qualquer APK, e retenção dos arquivos no servidor.
   build de release deve reduzir esse tamanho; isso não foi medido.
 - Interface pensada para toque: não avaliada em tela pequena no emulador (o smoke test não captura o layout).
 - Integração remota (ver seção acima).
-- As evidências do emulador (captura de tela, logcat) estão no artifact `universal-reverse-engine-emulator-smoke`
-  da execução. Só são baixáveis com login no GitHub.
+- As evidências do emulador (captura de tela, logcat, `ui.xml`) estão no artefato `URE-Android-Emulator-Smoke`
+  da execução. Só são baixáveis com login no GitHub. Na execução 46162041001 o smoke falhou e o diagnóstico
+  estava só no artefato; a partir de `8c1c91c` os textos da tela e os erros de console também vão para o log
+  do passo. A causa da falha de 46162041001 não foi identificada: na execução 46163870155, sem mudança na
+  lógica do teste, o mesmo passo passou.
 - Nenhum merge em `main` nem release foi feito.
