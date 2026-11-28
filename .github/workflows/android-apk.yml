@@ -1,7 +1,9 @@
 name: android-apk
 
-# Compila o aplicativo Android (Tauri 2 + Chaquopy) e gera o APK de depuração como artifact.
-# Não publica, não assina para distribuição e não cria release. O APK fica somente no workflow.
+# Compila o aplicativo Android (Tauri 2 + Chaquopy) e publica o APK de depuração como artefato
+# do GitHub Actions ("URE-Android-Debug"). Não assina para distribuição, não cria release e não
+# altera nenhuma branch. O processo de build é o oficial do projeto: prepare-android.sh (gera o
+# projeto com o CLI do Tauri e aplica o overlay) e cargo tauri android build.
 
 on:
   push:
@@ -9,36 +11,63 @@ on:
       - feature/android-apk
     paths:
       - "apps/**"
+      - "scripts/**"
       - ".github/workflows/android-apk.yml"
   workflow_dispatch:
 
+# Permissão mínima: somente leitura do código. Os artefatos são enviados pelo próprio runner.
 permissions:
   contents: read
 
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Versões exigidas pelo projeto (ver docs/ANDROID.md e apps/desktop/android/overlay).
+  ANDROID_NDK_VERSION: "27.2.12479018"
+  ANDROID_PLATFORM: "android-36"
+  ANDROID_BUILD_TOOLS: "36.0.0"
+  TAURI_CLI_VERSION: "2.12.6"
+  APK_NAME: "URE-Android-Debug"
+
 jobs:
-  backend-android-entry:
-    name: Testes do backend e do ponto de entrada Android
+  tests:
+    name: Testes (backend, ponto de entrada Android e interface)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
+    env:
+      URE_TOOLS_HOME: ${{ runner.temp }}/ure-tools
+      URE_SKIP_DOTNET: "1"
+      URE_TOOLS_ENV: ${{ runner.temp }}/ure-tools/tools.env
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Testes unitários e de integração (inclui ure_android)
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # Mesmo passo do ci.yml: os testes de envio e de análise precisam do Apktool e do LIEF reais.
+      - name: Instalar ferramentas de engenharia reversa (Java, Apktool, LIEF, radare2, apksigner)
+        run: sudo env URE_TOOLS_HOME="$URE_TOOLS_HOME" URE_SKIP_DOTNET="$URE_SKIP_DOTNET" bash scripts/install-tools.sh
+
+      - name: Testes do backend (inclui ure_android e o cliente remoto)
         working-directory: apps/backend
         run: python -m unittest discover -s tests -t . -v
 
+      - name: Testes da interface
+        working-directory: apps/web
+        run: npm test
+
   build-apk:
-    name: Build do APK de depuração (arm64 + x86_64)
-    needs: backend-android-entry
+    name: "Build do APK de depuração (universal: arm64-v8a + x86_64)"
+    needs: tests
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    env:
-      ANDROID_NDK_VERSION: "27.2.12479018"
-      ANDROID_PLATFORM: "android-36"
-      ANDROID_BUILD_TOOLS: "36.0.0"
-      TAURI_CLI_VERSION: "2.12.6"
     steps:
       - uses: actions/checkout@v4
 
@@ -100,19 +129,64 @@ jobs:
         working-directory: apps/desktop/src-tauri
         run: cargo tauri android build --debug --apk --target aarch64 --target x86_64
 
-      - name: Verificar APK (ABIs, interface e Python embutido)
+      - name: Localizar, verificar e empacotar o APK
         run: |
-          APK=$(find apps/desktop/src-tauri/gen/android/app/build/outputs/apk -name "*.apk" -path "*debug*" | head -1)
-          if [ -z "$APK" ]; then echo "::error::APK de depuração não foi gerado"; exit 1; fi
+          set -euo pipefail
+          # Com os dois targets o Tauri gera um APK universal (as duas ABIs no mesmo arquivo).
+          APK="apps/desktop/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::error::APK universal de depuração não foi gerado. APKs encontrados:"
+            find apps/desktop/src-tauri/gen/android/app/build/outputs -name "*.apk" || true
+            exit 1
+          fi
           LIST=$(unzip -l "$APK")
           grep -q "assets/ure-web/index.html" <<< "$LIST" || { echo "::error::interface ausente no APK"; exit 1; }
           grep -q "lib/arm64-v8a/" <<< "$LIST" || { echo "::error::biblioteca arm64-v8a ausente"; exit 1; }
           grep -q "lib/x86_64/" <<< "$LIST" || { echo "::error::biblioteca x86_64 ausente"; exit 1; }
           grep -q "chaquopy" <<< "$LIST" || { echo "::error::runtime Chaquopy ausente"; exit 1; }
-          mkdir -p "$RUNNER_TEMP/out"
-          cp "$APK" "$RUNNER_TEMP/out/universal-reverse-engine-debug.apk"
-          sha256sum "$RUNNER_TEMP/out/universal-reverse-engine-debug.apk" | tee "$RUNNER_TEMP/out/SHA256SUMS.txt"
-          ls -l "$RUNNER_TEMP/out"
+          OUT="$RUNNER_TEMP/$APK_NAME"
+          mkdir -p "$OUT"
+          cp "$APK" "$OUT/$APK_NAME.apk"
+          cd "$OUT"
+          sha256sum "$APK_NAME.apk" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          SIZE=$(stat -c %s "$APK_NAME.apk")
+          SHA=$(cut -d' ' -f1 SHA256SUMS.txt)
+          echo "APK: $APK_NAME.apk | tamanho: $SIZE bytes | SHA-256: $SHA"
+          {
+            echo "### APK de depuração gerado"
+            echo ""
+            echo "- Arquivo: \`$APK_NAME.apk\`"
+            echo "- Tamanho: $SIZE bytes"
+            echo "- SHA-256: \`$SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # O artefato contém o APK real e o SHA256SUMS.txt, não logs. APK já é comprimido: compression-level 0.
+      - name: Publicar artefato URE-Android-Debug
+        uses: actions/upload-artifact@v4
+        with:
+          name: URE-Android-Debug
+          path: ${{ runner.temp }}/URE-Android-Debug/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+  emulator-smoke:
+    name: Teste de instalação no emulador x86_64 (API 34)
+    needs: build-apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Baixar o APK publicado no build
+        uses: actions/download-artifact@v4
+        with:
+          name: URE-Android-Debug
+          path: ${{ runner.temp }}/apk
+
+      - name: Conferir SHA-256 do APK baixado
+        run: cd "$RUNNER_TEMP/apk" && sha256sum -c SHA256SUMS.txt
 
       - name: Habilitar KVM (aceleração do emulador)
         run: |
@@ -120,7 +194,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Teste de instalação no emulador x86_64
+      - name: Instalar e abrir o APK no emulador
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -129,21 +203,13 @@ jobs:
           profile: pixel_6
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: bash apps/desktop/android/scripts/emulator-smoke.sh "${{ runner.temp }}/out/universal-reverse-engine-debug.apk" "${{ runner.temp }}/emulator"
+          script: bash apps/desktop/android/scripts/emulator-smoke.sh "${{ runner.temp }}/apk/URE-Android-Debug.apk" "${{ runner.temp }}/emulator"
 
       - name: Artifact — evidências do teste no emulador
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: universal-reverse-engine-emulator-smoke
+          name: URE-Android-Emulator-Smoke
           path: ${{ runner.temp }}/emulator/*
           if-no-files-found: warn
-          retention-days: 14
-
-      - name: Artifact — APK de depuração
-        uses: actions/upload-artifact@v4
-        with:
-          name: universal-reverse-engine-android-debug
-          path: ${{ runner.temp }}/out/*
-          if-no-files-found: error
           retention-days: 14
